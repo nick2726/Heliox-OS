@@ -1,4 +1,3 @@
-
 <script lang="ts">
   import CommandInput from "./lib/components/CommandInput.svelte";
   import ConfirmDialog from "./lib/components/ConfirmDialog.svelte";
@@ -43,7 +42,33 @@
     return DOMPurify.sanitize(raw);
   }
 
-  let activeTab: "chat" | "log" | "settings" | "plugins" = $state("chat");
+  // --- SPLIT PANEL STATE & LOGIC ---
+  let showChat = $state(true);
+  let showLog = $state(false);
+  let activeTab: "settings" | "plugins" | null = $state(null);
+  
+  let logPanelWidth = $state(400);
+  let isResizing = $state(false);
+
+  function startResize(e: MouseEvent) {
+    isResizing = true;
+    window.addEventListener('mousemove', handleResize);
+    window.addEventListener('mouseup', stopResize);
+  }
+
+  function handleResize(e: MouseEvent) {
+    if (!isResizing) return;
+    const newWidth = window.innerWidth - e.clientX;
+    logPanelWidth = Math.max(200, Math.min(newWidth, window.innerWidth - 300));
+  }
+
+  function stopResize() {
+    isResizing = false;
+    window.removeEventListener('mousemove', handleResize);
+    window.removeEventListener('mouseup', stopResize);
+  }
+  // ----------------------------------
+
   let isDragging = $state(false);
   let showWizard = $derived(
     !$settings.first_run_complete && localStorage.getItem("heliox_first_run_complete") !== "true"
@@ -80,11 +105,9 @@
   function onGestureDetected(gesture: string) {
     particleBurst?.gestureBurst(gesture);
     if (gesture === "swipe_left" || gesture === "two_finger_swipe_left") {
-      if (activeTab === "settings") activeTab = "log";
-      else if (activeTab === "log") activeTab = "chat";
+      if (activeTab === "settings") activeTab = null;
     } else if (gesture === "swipe_right" || gesture === "two_finger_swipe_right") {
-      if (activeTab === "chat") activeTab = "log";
-      else if (activeTab === "log") activeTab = "settings";
+      activeTab = "settings";
     } else if (gesture === "call_me") {
       activeTab = "settings";
     }
@@ -122,6 +145,7 @@
     if (action.destructive) return "tier-destructive";
     return "tier-safe";
   }
+
   // Trigger particle burst on new results
   let prevMsgLen = 0;
   $effect(() => {
@@ -168,7 +192,6 @@
   async function copyMessage(msg: Message) {
     const text = getCopyText(msg).trim();
     if (!text) return;
-
     try {
       await writeText(text);
     } catch {
@@ -211,101 +234,111 @@
       </span>
     </div>
     <nav class="tabs">
-      <button class="tab" class:active={activeTab === "chat"} title="Open Command Panel" onclick={() => activeTab = "chat"}>Command</button>
-      <button class="tab" class:active={activeTab === "log"} title="Open activity log" onclick={() => activeTab = "log"}>Activity</button>
+      <button class="tab" class:active={showChat && !activeTab} title="Open Command Panel" onclick={() => { showChat = true; activeTab = null; }}>Command</button>
+      <button class="tab" class:active={showLog} title="Toggle activity log" onclick={() => showLog = !showLog}>Activity</button>
       <button class="tab" class:active={activeTab === "plugins"} title="Browse plugin marketplace" onclick={() => activeTab = "plugins"}>Plugins</button>
       <button class="tab" class:active={activeTab === "settings"} title="Open Settings" onclick={() => activeTab = "settings"}>Settings</button>
     </nav>
     <div class="titlebar-right">
-  <ConnectionStatus />
-  <AmbientHUD />
-</div>
+      <ConnectionStatus />
+      <AmbientHUD />
+    </div>
   </header>
 
-    <div class="content">
-    {#if activeTab === "chat"}
-      <div class="chat-panel">
-        <NeuralBackground />
-        
-        <!-- ReAct Pipeline Visualizer (Top layer) -->
-        <div class="pipeline-container">
-          <ReActPipeline />
-        </div>
+  <div class="content" class:resizing={isResizing}>
+    {#if activeTab === "plugins"}
+      <PluginsTab />
+    {:else if activeTab === "settings"}
+      <SettingsPanel />
+    {:else}
+      <div class="split-container">
+        {#if showChat}
+          <div class="chat-panel">
+            <NeuralBackground />
+            
+            <div class="pipeline-container">
+              <ReActPipeline />
+            </div>
 
-        {#if $session.confirmRequired}
-          <ConfirmDialog
-            actions={$session.confirmActions}
-            onconfirm={() => session.confirm(true)}
-            ondeny={() => session.confirm(false)}
-          />
+            {#if $session.confirmRequired}
+              <ConfirmDialog
+                actions={$session.confirmActions}
+                onconfirm={() => session.confirm(true)}
+                ondeny={() => session.confirm(false)}
+              />
+            {/if}
+
+            <div class="results">
+              {#if $session.messages.length === 0 && !$session.loading}
+                <div class="empty-state">
+                  <div class="empty-logo">C</div>
+                  <h2>Heliox OS</h2>
+                  <p>Your AI system control agent. Type, speak, or gesture — I'm ready.</p>
+                  <div class="suggestions">
+                    <button class="suggestion" onclick={() => session.sendCommand("Show system information")}>Show system info</button>
+                    <button class="suggestion" onclick={() => session.sendCommand("Take a screenshot and describe it")}>Screenshot + OCR</button>
+                    <button class="suggestion" onclick={() => session.sendCommand("What processes are running?")}>List processes</button>
+                  </div>
+                </div>
+              {:else}
+                <VirtualList bind:this={virtualListEl} items={$session.messages} bind:atBottom={isAtBottom}>
+                  {#snippet item(msg)}
+                    {@render messageBlock(msg)}
+                  {/snippet}
+                  
+                  {#snippet footer()}
+                    {#if $session.loading}
+                      <ExecutionGraph />
+                      
+                      {#if $session.streamingText}
+                        <div class="message system streaming">
+                          <div class="msg-header">
+                            <span class="msg-label">HELIOX</span>
+                            <span class="phase-badge">streaming</span>
+                          </div>
+                          <span class="msg-text">{$session.streamingText}</span>
+                        </div>
+                      {:else}
+                        <div class="message system">
+                          <div class="msg-header">
+                            <span class="msg-label">HELIOX</span>
+                            <span class="phase-badge">{$session.phase || "thinking"}</span>
+                          </div>
+                          <span class="msg-text loading-dots">
+                            {$session.phase ? `${$session.phase}` : "Thinking"}
+                          </span>
+                        </div>
+                      {/if}
+                    {/if}
+                  {/snippet}
+                </VirtualList>
+              {/if}
+              <ScrollToBottom show={showScrollFAB} onclick={scrollToBottom} />
+            </div>
+
+            <div class="input-row">
+              <VoiceControl />
+              <CommandInput />
+              <GestureControl onGesture={onGestureDetected} />
+              <button class="tab" type="button" onclick={() => session.exportChat("json")}>Export JSON</button>
+              <button class="tab" type="button" onclick={() => session.exportChat("csv")}>Export CSV</button>
+            </div>
+          </div>
         {/if}
 
-        <div class="results">
-          {#if $session.messages.length === 0 && !$session.loading}
-            <div class="empty-state">
-              <div class="empty-logo">C</div>
-              <h2>Heliox OS</h2>
-              <p>Your AI system control agent. Type, speak, or gesture — I'm ready.</p>
-              <div class="suggestions">
-                <button class="suggestion" onclick={() => session.sendCommand("Show system information")}>Show system info</button>
-                <button class="suggestion" onclick={() => session.sendCommand("Take a screenshot and describe it")}>Screenshot + OCR</button>
-                <button class="suggestion" onclick={() => session.sendCommand("What processes are running?")}>List processes</button>
-              </div>
-            </div>
-          {:else}
-            <VirtualList bind:this={virtualListEl} items={$session.messages} bind:atBottom={isAtBottom}>
-              {#snippet item(msg)}
-                {@render messageBlock(msg)}
-              {/snippet}
-              
-              {#snippet footer()}
-                {#if $session.loading}
-                  <ExecutionGraph />
-                  
-                  {#if $session.streamingText}
-                    <div class="message system streaming">
-                      <div class="msg-header">
-                        <span class="msg-label">HELIOX</span>
-                        <span class="phase-badge">streaming</span>
-                      </div>
-                      <span class="msg-text">{$session.streamingText}</span>
-                    </div>
-                  {:else}
-                    <div class="message system">
-                      <div class="msg-header">
-                        <span class="msg-label">HELIOX</span>
-                        <span class="phase-badge">{$session.phase || "thinking"}</span>
-                      </div>
-                      <span class="msg-text loading-dots">
-                        {$session.phase ? `${$session.phase}` : "Thinking"}
-                      </span>
-                    </div>
-                  {/if}
-                {/if}
-              {/snippet}
-            </VirtualList>
-          {/if}
-          <ScrollToBottom show={showScrollFAB} onclick={scrollToBottom} />
-        </div>
+        {#if showChat && showLog}
+          <div class="resizer" onmousedown={startResize} role="separator" aria-orientation="vertical" tabindex="0"></div>
+        {/if}
 
-        <div class="input-row">
-          <VoiceControl />
-          <CommandInput />
-          <GestureControl onGesture={onGestureDetected} />
-          <button class="tab" type="button" onclick={() => session.exportChat("json")}>Export JSON</button>
-          <button class="tab" type="button" onclick={() => session.exportChat("csv")}>Export CSV</button>
-        </div>
+        {#if showLog}
+          <div class="log-panel" style="width: {showChat ? logPanelWidth + 'px' : '100%'}; flex-shrink: 0;">
+            <ActivityLog />
+          </div>
+        {/if}
       </div>
-    {:else if activeTab === "log"}
-      <ActivityLog />
-    {:else if activeTab === "plugins"}
-      <PluginsTab />
-    {:else}
-      <SettingsPanel />
     {/if}
   </div>
 
-  <!-- Particle Burst Overlay -->
   <ParticleBurst bind:this={particleBurst} />
 </main>
 
@@ -551,23 +584,28 @@
   .tab:hover { color: var(--text-primary); background: var(--bg-hover); }
   .tab.active { color: var(--accent); background: var(--accent-muted); }
 
-  .content {
-    flex: 1;
+ .content {
+    flex: 1 1 0%;
+    min-height: 0; /* Prevents intrinsic height stretching */
     overflow: hidden;
     display: flex;
     flex-direction: column;
   }
 
-  .chat-panel {
-    flex: 1;
+ .chat-panel {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     overflow: hidden;
     position: relative;
+    transform: translateZ(0); /* Hardware accelerate to snap floating-point pixels */
   }
 
   .results {
-    flex: 1;
+    flex: 1 1 0%;
+    min-height: 0; 
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -723,14 +761,10 @@
   }
 
   /* User messages */
-  .user-msg {
-    background: var(--bg-secondary);
-  }
+  .user-msg { background: var(--bg-secondary); }
 
   /* System messages */
-  .system-msg {
-    background: var(--bg-tertiary);
-  }
+  .system-msg { background: var(--bg-tertiary); }
 
   /* Error messages */
   .error-msg {
@@ -1031,5 +1065,45 @@
     background: none;
     border: none;
     padding: 0;
+  }
+
+  .split-container {
+    flex: 1 1 0%;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+ .log-panel {
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--border);
+    background: var(--bg-secondary);
+  }
+
+  .resizer {
+    width: 6px;
+    background-color: var(--bg-primary);
+    cursor: col-resize;
+    position: relative;
+    z-index: 10;
+    transition: background-color 0.2s;
+    border-left: 1px solid var(--border);
+  }
+
+  .resizer:hover, .resizer:active {
+    background-color: var(--accent);
+  }
+
+  .content.resizing {
+    user-select: none;
+    -webkit-user-select: none;
   }
 </style>
